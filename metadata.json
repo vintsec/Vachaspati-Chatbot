@@ -1,0 +1,6 @@
+{
+  "name": "Vachaspati — Valmiki Rámáyan Guide",
+  "description": "A scholarly and dharmic guide rooted in Valmiki's Rámáyan and the Principles Guide routing framework, featuring web-sourced retrieval and AI Gateway integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
