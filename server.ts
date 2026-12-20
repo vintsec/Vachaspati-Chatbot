@@ -5,6 +5,7 @@ import path from 'path';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { normalizeSanskritText } from './src/utils/sanskrit';
+import { cleanAssistantReply } from './src/utils/replySanitizer';
 import { DEFAULT_WEB_SOURCES, PRINCIPLES_GUIDE, WebSource } from './src/utils/ramayanaData';
 
 dotenv.config();
@@ -92,7 +93,7 @@ async function startServer() {
         
         if (!res.headersSent) {
           res.setHeader("X-Vachaspati-Sources", JSON.stringify(sourceMetadata));
-          return res.json({ text: crisisText, sources: sourceMetadata });
+          return res.json({ text: cleanAssistantReply(crisisText), sources: sourceMetadata });
         }
         return;
       }
@@ -104,11 +105,12 @@ async function startServer() {
 PRINCIPLES GUIDE FRAMEWORK:
 ${principlesSummary}
 
-STRICT ANTI-HALLUCINATION RULES:
+STRICT ANTI-HALLUCINATION & ANTI-META RULES:
 1. Ground your answers strictly in the retrieved web passages and Principles Guide provided below. Never invent episodes, motives, Puranic additions, external web links, or quotes not present in the retrieved text.
-2. State gaps honestly if information is missing from the retrieved passages.
-3. Always cite the specific [Book, Canto] when referencing events (e.g., [Book II, Canto XVIII]).
-4. Offer philosophical and cultural guidance only (never licensed medical, psychological, legal, or financial advice).
+2. STRICTLY FORBIDDEN: Any meta-commentary about source text, retrieved chunks, context windows, token limits, truncated or missing verses, AI self-reference ("as an AI", "Note on source text", "truncated in the present retrieved excerpts"), or unrequested disclaimers.
+3. Answer only what is directly relevant to the user's question. If a specific poetic line or detail is absent from retrieved excerpts, omit apologies or notes and cite only verified [Book, Canto] references.
+4. Always cite the specific [Book, Canto] when referencing events (e.g., [Book II, Canto XVIII]).
+5. Offer philosophical and cultural guidance only (never licensed medical, psychological, legal, or financial advice).
 
 RESPONSE STYLE:
 ${responseStyle === "structured" ? `
@@ -135,7 +137,7 @@ ${retrievedPassages.join("\n\n---\n\n")}
 
         if (!res.headersSent) {
           res.setHeader("X-Vachaspati-Sources", JSON.stringify(sourceMetadata));
-          return res.json({ text: fallbackText, sources: sourceMetadata });
+          return res.json({ text: cleanAssistantReply(fallbackText), sources: sourceMetadata });
         }
         return;
       }
@@ -147,7 +149,6 @@ ${retrievedPassages.join("\n\n---\n\n")}
         res.setHeader("Connection", "keep-alive");
       }
 
-      // If using Google SDK or AI Gateway HTTP endpoint
       const accountId = process.env.CF_ACCOUNT_ID || "cdf1d0e3ed63cc0c00ed83f14f1110be";
       const gatewayId = process.env.CF_GATEWAY_ID || "master-gateway";
       const modelAlias = process.env.MODEL_ALIAS || "custom/my-auto";

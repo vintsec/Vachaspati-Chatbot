@@ -7,6 +7,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { BookOpen, Compass, Sparkles, Send, ChevronDown, ChevronUp, BookMarked, MessageSquare, Shield, HelpCircle, RefreshCw, ExternalLink, Info } from 'lucide-react';
 import { AdminConsole } from './components/AdminConsole';
 import { WebSource, PRINCIPLES_GUIDE } from './utils/ramayanaData';
+import { cleanAssistantReply } from './utils/replySanitizer';
 
 interface Message {
   id: string;
@@ -25,7 +26,7 @@ export default function App() {
     {
       id: 'welcome',
       role: 'assistant',
-      content: `Namaste. I am **Vachaspati**, your guide to Valmiki's Rámáyan and the timeless wisdom of the *Principles Guide* (*Samatva*, *Satyam*, *Dhairya*, *Kshama*, and right action).\n\nSelect a Book filter or response style above, explore our starter prompts for epic lore or life dilemmas, or ask any question regarding Ráma, Sítá, Lakshmana, Hanuman, and the eternal journey of dharma.`,
+      content: cleanAssistantReply(`Namaste. I am **Vachaspati**, your guide to Valmiki's Rámáyan and the timeless wisdom of the *Principles Guide* (*Samatva*, *Satyam*, *Dhairya*, *Kshama*, and right action).\n\nSelect a Book filter or response style above, explore our starter prompts for epic lore or life dilemmas, or ask any question regarding Ráma, Sítá, Lakshmana, Hanuman, and the eternal journey of dharma.`),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
@@ -38,7 +39,6 @@ export default function App() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Listen for route changes or admin shortcuts
   useEffect(() => {
     const handlePopState = () => {
       setCurrentPath(window.location.pathname);
@@ -117,7 +117,7 @@ export default function App() {
       }
 
       if (!response.ok) {
-        const errData = await response.json();
+        const errData = await response.json().catch(() => ({ error: "Failed to generate response" }));
         throw new Error(errData.error || "Failed to generate response");
       }
 
@@ -127,11 +127,10 @@ export default function App() {
         const data = await response.json();
         setMessages(prev => prev.map(m => m.id === assistantMsgId ? {
           ...m,
-          content: data.text || "No response received.",
+          content: cleanAssistantReply(data.text || data.error || "No response received."),
           sources: data.sources || parsedSources
         } : m));
       } else if (response.body) {
-        // SSE streaming response with robust line buffering and reasoning content handling
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let accumulatedText = "";
@@ -152,22 +151,28 @@ export default function App() {
               if (jsonStr === "[DONE]") continue;
               try {
                 const parsed = JSON.parse(jsonStr);
-                const delta = parsed.choices?.[0]?.delta;
-                const contentDelta = delta?.content || "";
-                if (contentDelta) {
-                  accumulatedText += contentDelta;
-                  setMessages(prev => prev.map(m => m.id === assistantMsgId ? {
-                    ...m,
-                    content: accumulatedText,
-                    sources: parsedSources
-                  } : m));
+                if (parsed.error) {
+                  accumulatedText += parsed.error;
+                } else {
+                  const delta = parsed.choices?.[0]?.delta;
+                  const contentDelta = delta?.content || "";
+                  if (contentDelta) {
+                    accumulatedText += contentDelta;
+                  }
                 }
+                const sanitized = cleanAssistantReply(accumulatedText);
+                setMessages(prev => prev.map(m => m.id === assistantMsgId ? {
+                  ...m,
+                  content: sanitized,
+                  sources: parsedSources
+                } : m));
               } catch (e) {
                 if (jsonStr && jsonStr !== "[DONE]") {
                   accumulatedText += jsonStr;
+                  const sanitized = cleanAssistantReply(accumulatedText);
                   setMessages(prev => prev.map(m => m.id === assistantMsgId ? {
                     ...m,
-                    content: accumulatedText,
+                    content: sanitized,
                     sources: parsedSources
                   } : m));
                 }
@@ -180,11 +185,41 @@ export default function App() {
     } catch (err: any) {
       setMessages(prev => prev.map(m => m.id === assistantMsgId ? {
         ...m,
-        content: `[Notice: Unable to reach /api/chat server or AI Gateway. ${err.message}. Please check connection or API key.]`
+        content: cleanAssistantReply(`Vachaspati is currently unable to reach the AI gateway. Please verify your Cloudflare API token or try again shortly. (${err.message})`)
       } : m));
     } finally {
       setIsGenerating(false);
     }
+  };
+
+  const renderMarkdown = (content: string) => {
+    const cleaned = cleanAssistantReply(content);
+    const lines = cleaned.split("\n");
+    return lines.map((line, idx) => {
+      if (line.startsWith("### ")) {
+        return <h3 key={idx} className="font-serif font-bold text-base mt-3 mb-1 text-[#2c241d]">{line.replace("### ", "")}</h3>;
+      }
+      if (line.startsWith("## ")) {
+        return <h2 key={idx} className="font-serif font-bold text-lg mt-4 mb-2 text-[#2c241d]">{line.replace("## ", "")}</h2>;
+      }
+      if (line.startsWith("- ")) {
+        return <li key={idx} className="ml-4 list-disc my-1 text-[#5a5046]">{line.replace("- ", "")}</li>;
+      }
+      const parts = line.split(/(\*\*.*?\*\*|\*.*?\*)/g);
+      return (
+        <p key={idx} className="my-1.5 leading-relaxed text-[#2c241d]">
+          {parts.map((part, pIdx) => {
+            if (part.startsWith("**") && part.endsWith("**")) {
+              return <strong key={pIdx} className="font-semibold">{part.slice(2, -2)}</strong>;
+            }
+            if (part.startsWith("*") && part.endsWith("*")) {
+              return <em key={pIdx} className="italic">{part.slice(1, -1)}</em>;
+            }
+            return part;
+          })}
+        </p>
+      );
+    });
   };
 
   if (currentPath === '/studio-admin' || window.location.hash === '#/studio-admin') {
@@ -205,7 +240,6 @@ export default function App() {
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-[#faf8f5]/90 backdrop-blur-md border-b border-[#e6dfd5] px-6 py-4">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-8">
-          {/* Brand Zone */}
           <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
             <div className="w-9 h-9 rounded-xl bg-[#2c241d] text-[#f7f5f0] flex items-center justify-center font-serif font-bold text-lg shadow-sm">
               व
@@ -220,7 +254,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Navigation Links */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#5a5046]">
             <button onClick={() => setActiveTab('qa')} className={`hover:text-[#2c241d] transition-colors whitespace-nowrap shrink-0 ${activeTab === 'qa' ? 'text-[#2c241d] font-semibold underline underline-offset-4' : ''}`}>
               Explore Epic
@@ -233,7 +266,6 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Primary Action / Controls */}
           <div className="flex items-center gap-3 shrink-0">
             <select
               value={bookFilter}
@@ -271,7 +303,6 @@ export default function App() {
 
       {/* Main Container */}
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-8 flex flex-col gap-6">
-        {/* Tab content view selector or chat interface */}
         {activeTab === 'principles' ? (
           <div className="space-y-6">
             <div className="bg-white p-8 rounded-3xl shadow-sm border border-[#e6dfd5] space-y-4">
@@ -303,7 +334,6 @@ export default function App() {
           </div>
         ) : (
           <div className="flex-1 flex flex-col space-y-6">
-            {/* Starter Prompts / Banners */}
             {messages.length <= 1 && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="bg-white p-6 rounded-3xl shadow-sm border border-[#e6dfd5] space-y-4 flex flex-col justify-between">
@@ -390,8 +420,8 @@ export default function App() {
                       <span className="text-[10px] opacity-70">{msg.timestamp}</span>
                     </div>
 
-                    <div className="prose prose-sm max-w-none text-sm leading-relaxed whitespace-pre-wrap font-sans">
-                      {msg.content}
+                    <div className="prose prose-sm max-w-none text-sm leading-relaxed font-sans">
+                      {msg.role === 'assistant' ? renderMarkdown(msg.content) : <p>{msg.content}</p>}
                     </div>
 
                     {/* Fetched Web Sources & Citations Drawer */}

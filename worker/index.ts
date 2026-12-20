@@ -1,10 +1,11 @@
 /**
  * Cloudflare Worker: worker/index.ts
  * Handles /api/chat routing through Cloudflare AI Gateway with proper CF_API_TOKEN headers,
- * secure server-side error handling, Sanskrit normalization, and asset serving.
+ * secure server-side error handling, Sanskrit normalization, reply sanitization, and asset serving.
  */
 
 import { normalizeSanskritText } from "../src/utils/sanskrit";
+import { cleanAssistantReply } from "../src/utils/replySanitizer";
 import { DEFAULT_WEB_SOURCES, PRINCIPLES_GUIDE, WebSource } from "../src/utils/ramayanaData";
 
 export interface Env {
@@ -104,7 +105,7 @@ export default {
             `• **International Support:** Local emergency services or findahelpline.com.\n\n` +
             `Life is precious, and even in the darkest forest of trials, dawn always follows the deepest night. Please connect with caring professionals who can walk with you through this moment.`;
           
-          return new Response(JSON.stringify({ text: crisisText, sources: sourceMetadata }), {
+          return new Response(JSON.stringify({ text: cleanAssistantReply(crisisText), sources: sourceMetadata }), {
             headers: {
               "Content-Type": "application/json",
               "X-Vachaspati-Sources": JSON.stringify(sourceMetadata),
@@ -112,7 +113,7 @@ export default {
           });
         }
 
-        // System prompt & grounding hygiene
+        // System prompt & grounding hygiene (strict anti-meta rules)
         const principlesSummary = PRINCIPLES_GUIDE.map((p) => `- ${p.title} (${p.sanskritTerm}): ${p.description} Example: ${p.ramayanaExample} [${p.cantoRef}]`).join("\n");
 
         const systemPrompt = `You are Vachaspati, a compassionate, wise, and well-versed guide rooted in Valmiki's Rámáyan (Ralph T. H. Griffith's translation, Project Gutenberg #24869) and the Principles Guide routing framework.
@@ -120,11 +121,12 @@ export default {
 PRINCIPLES GUIDE FRAMEWORK:
 ${principlesSummary}
 
-STRICT ANTI-HALLUCINATION RULES:
+STRICT ANTI-HALLUCINATION & ANTI-META RULES:
 1. Ground your answers strictly in the retrieved web passages and Principles Guide provided below. Never invent episodes, motives, Puranic additions, external web links, or quotes not present in the retrieved text.
-2. State gaps honestly if information is missing from the retrieved passages.
-3. Always cite the specific [Book, Canto] when referencing events (e.g., [Book II, Canto XVIII]).
-4. Offer philosophical and cultural guidance only (never licensed medical, psychological, legal, or financial advice).
+2. STRICTLY FORBIDDEN: Any meta-commentary about source text, retrieved chunks, context windows, token limits, truncated or missing verses, AI self-reference ("as an AI", "Note on source text", "truncated in the present retrieved excerpts"), or unrequested disclaimers.
+3. Answer only what is directly relevant to the user's question. If a specific poetic line or detail is absent from retrieved excerpts, omit apologies or notes and cite only verified [Book, Canto] references.
+4. Always cite the specific [Book, Canto] when referencing events (e.g., [Book II, Canto XVIII]).
+5. Offer philosophical and cultural guidance only (never licensed medical, psychological, legal, or financial advice).
 
 RESPONSE STYLE:
 ${responseStyle === "structured" ? `
@@ -198,7 +200,6 @@ ${retrievedPassages.join("\n\n---\n\n")}
         if (!upstreamRes.ok) {
           const errText = await upstreamRes.text();
           console.error(`AI Gateway / Upstream error (${upstreamRes.status})`);
-          // Return clean non-JSON user-facing error message instead of raw AiGatewayError payload
           return new Response(
             JSON.stringify({
               error: "Vachaspati is currently unable to reach the AI gateway. Please verify your Cloudflare API token or try again shortly.",
@@ -221,7 +222,7 @@ ${retrievedPassages.join("\n\n---\n\n")}
         });
 
       } catch (err: any) {
-        console.error("Worker /api/chat exception");
+        console.error("Worker /api/chat exception:", err);
         return new Response(
           JSON.stringify({
             error: "An unexpected error occurred while communicating with Vachaspati. Please try again.",
