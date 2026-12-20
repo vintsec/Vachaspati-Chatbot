@@ -1,7 +1,7 @@
 /**
  * Cloudflare Worker: worker/index.ts
- * Handles /api/chat routing through Cloudflare AI Gateway, Workers AI fallback,
- * Sanskrit normalization, web-sourced retrieval, and asset serving.
+ * Handles /api/chat routing through Cloudflare AI Gateway with proper CF_API_TOKEN headers,
+ * secure server-side error handling, Sanskrit normalization, and asset serving.
  */
 
 import { normalizeSanskritText } from "../src/utils/sanskrit";
@@ -112,7 +112,7 @@ export default {
           });
         }
 
-        // System prompt & grounding hygiene (only inject matched sources to avoid reasoning token waste)
+        // System prompt & grounding hygiene
         const principlesSummary = PRINCIPLES_GUIDE.map((p) => `- ${p.title} (${p.sanskritTerm}): ${p.description} Example: ${p.ramayanaExample} [${p.cantoRef}]`).join("\n");
 
         const systemPrompt = `You are Vachaspati, a compassionate, wise, and well-versed guide rooted in Valmiki's Rámáyan (Ralph T. H. Griffith's translation, Project Gutenberg #24869) and the Principles Guide routing framework.
@@ -142,11 +142,11 @@ RETRIEVED WEB PASSAGES FOR THIS QUERY:
 ${retrievedPassages.join("\n\n---\n\n")}
 `;
 
-        // 2. Route via Cloudflare AI Gateway if available, or Gemini fallback
+        // 2. Route via Cloudflare AI Gateway using CF_API_TOKEN (with CF_AIG_TOKEN fallback)
         const accountId = env.CF_ACCOUNT_ID || "cdf1d0e3ed63cc0c00ed83f14f1110be";
         const gatewayId = env.CF_GATEWAY_ID || "master-gateway";
         const modelAlias = env.MODEL_ALIAS || "custom/my-auto";
-        const apiKey = env.CF_API_TOKEN || env.PROVIDER_API_KEY || env.GEMINI_API_KEY || "";
+        const aigToken = env.CF_API_TOKEN || env.CF_AIG_TOKEN || env.PROVIDER_API_KEY || env.GEMINI_API_KEY || "";
 
         const gatewayUrl = `https://gateway.ai.cloudflare.com/v1/${accountId}/${gatewayId}/compat/chat/completions`;
 
@@ -163,11 +163,10 @@ ${retrievedPassages.join("\n\n---\n\n")}
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
-        if (env.CF_AIG_TOKEN) {
-          headers["cf-aig-authorization"] = `Bearer ${env.CF_AIG_TOKEN}`;
-        }
-        if (apiKey && !apiKey.includes("placeholder")) {
-          headers["Authorization"] = `Bearer ${apiKey}`;
+
+        if (aigToken && !aigToken.includes("placeholder")) {
+          headers["cf-aig-authorization"] = `Bearer ${aigToken}`;
+          headers["Authorization"] = `Bearer ${aigToken}`;
         }
 
         let upstreamRes = await fetch(gatewayUrl, {
@@ -176,7 +175,6 @@ ${retrievedPassages.join("\n\n---\n\n")}
           body: JSON.stringify(payload),
         });
 
-        // If gateway fails or unauthorized and Gemini key available, try direct Gemini or Workers AI fallback
         if (!upstreamRes.ok && env.GEMINI_API_KEY) {
           const directGeminiUrl = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
           upstreamRes = await fetch(directGeminiUrl, {
@@ -199,11 +197,17 @@ ${retrievedPassages.join("\n\n---\n\n")}
 
         if (!upstreamRes.ok) {
           const errText = await upstreamRes.text();
-          console.error(`AI Gateway / Upstream error (${upstreamRes.status}): ${errText}`);
-          return new Response(JSON.stringify({ error: `Upstream error (${upstreamRes.status}): ${errText}` }), {
-            status: upstreamRes.status,
-            headers: { "Content-Type": "application/json" },
-          });
+          console.error(`AI Gateway / Upstream error (${upstreamRes.status})`);
+          // Return clean non-JSON user-facing error message instead of raw AiGatewayError payload
+          return new Response(
+            JSON.stringify({
+              error: "Vachaspati is currently unable to reach the AI gateway. Please verify your Cloudflare API token or try again shortly.",
+            }),
+            {
+              status: 502,
+              headers: { "Content-Type": "application/json" },
+            }
+          );
         }
 
         // Pass through SSE stream with X-Vachaspati-Sources header
@@ -217,11 +221,16 @@ ${retrievedPassages.join("\n\n---\n\n")}
         });
 
       } catch (err: any) {
-        console.error("Worker /api/chat exception:", err);
-        return new Response(JSON.stringify({ error: err.message || "Internal server error" }), {
-          status: 500,
-          headers: { "Content-Type": "application/json" },
-        });
+        console.error("Worker /api/chat exception");
+        return new Response(
+          JSON.stringify({
+            error: "An unexpected error occurred while communicating with Vachaspati. Please try again.",
+          }),
+          {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          }
+        );
       }
     }
 

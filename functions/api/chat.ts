@@ -1,7 +1,7 @@
 /**
  * Cloudflare Pages Function: /api/chat
  * Handles web-sourced retrieval, Sanskrit normalization, Principles Guide grounding,
- * and Cloudflare AI Gateway / Google AI proxying for Vachaspati — Valmiki Rámáyan Guide.
+ * and Cloudflare AI Gateway proxying for Vachaspati — Valmiki Rámáyan Guide.
  */
 
 import { normalizeSanskritText } from "../../src/utils/sanskrit";
@@ -27,7 +27,6 @@ export const onRequestPost: any = async (context: any) => {
       });
     }
 
-    // 1. Normalize query and gather sources
     const normalizedQuery = normalizeSanskritText(prompt);
     const allSources = [...DEFAULT_WEB_SOURCES, ...customSources];
 
@@ -41,9 +40,7 @@ export const onRequestPost: any = async (context: any) => {
       const normContent = normalizeSanskritText(source.title + " " + source.description + " " + source.content);
       let matchScore = 0;
       for (const kw of queryKeywords) {
-        if (normContent.includes(kw)) {
-          matchScore += 1;
-        }
+        if (normContent.includes(kw)) matchScore += 1;
       }
       return { source, matchScore };
     });
@@ -93,7 +90,7 @@ export const onRequestPost: any = async (context: any) => {
           }
         }
       } catch (err: any) {
-        fetchNote = `Live fetch failed (${err.message || "timeout/network"}). Used verified local verse corpus.`;
+        fetchNote = `Live fetch failed (${err.message || "timeout/network"}). Used verified local corpus.`;
       }
 
       retrievedPassages.push(`Source: [${src.title}] (${src.url})\nBook: ${src.book}\nPassage: ${passageText}`);
@@ -146,24 +143,12 @@ RETRIEVED WEB PASSAGES FOR THIS QUERY:
 ${retrievedPassages.join("\n\n---\n\n")}
 `;
 
-    const apiKey = env.PROVIDER_API_KEY || env.GEMINI_API_KEY || "";
-    let modelAlias = env.MODEL_ALIAS || "custom/my-auto";
-    let completionsUrl = env.AI_GATEWAY_URL;
+    const accountId = env.CF_ACCOUNT_ID || "cdf1d0e3ed63cc0c00ed83f14f1110be";
+    const gatewayId = env.CF_GATEWAY_ID || "master-gateway";
+    const modelAlias = env.MODEL_ALIAS || "custom/my-auto";
+    const aigToken = env.CF_API_TOKEN || env.CF_AIG_TOKEN || env.PROVIDER_API_KEY || env.GEMINI_API_KEY || "";
 
-    if (!completionsUrl && env.CF_ACCOUNT_ID && env.CF_GATEWAY_ID) {
-      completionsUrl = `https://gateway.ai.cloudflare.com/v1/${env.CF_ACCOUNT_ID}/${env.CF_GATEWAY_ID}/compat/chat/completions`;
-    } else if (!completionsUrl) {
-      if (apiKey.startsWith("AIza")) {
-        completionsUrl = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
-        if (modelAlias === "custom/my-auto") {
-          modelAlias = "gemini-3.5-flash-lite";
-        }
-      } else {
-        completionsUrl = "https://api.openai.com/v1/chat/completions";
-      }
-    } else {
-      completionsUrl = `${completionsUrl.replace(/\/$/, "")}/compat/chat/completions`;
-    }
+    const gatewayUrl = `https://gateway.ai.cloudflare.com/v1/${accountId}/${gatewayId}/compat/chat/completions`;
 
     const payload = {
       model: modelAlias,
@@ -175,48 +160,73 @@ ${retrievedPassages.join("\n\n---\n\n")}
       stream: true,
     };
 
-    if (!apiKey) {
-      const fallbackText = `[Vachaspati Notice: API key is not configured in environment. Showing retrieved source summary instead.]\n\n` +
-        `Based on Valmiki's Rámáyan (${topSources[0]?.title || "Corpus"}):\n` +
-        `"${topSources[0]?.content.slice(0, 450)}..."\n\n` +
-        `Please ensure GEMINI_API_KEY or PROVIDER_API_KEY is available.`;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
 
-      return new Response(JSON.stringify({ text: fallbackText, sources: sourceMetadata }), {
-        headers: {
-          "Content-Type": "application/json",
-          "X-Vachaspati-Sources": JSON.stringify(sourceMetadata),
-        },
-      });
+    if (aigToken && !aigToken.includes("placeholder")) {
+      headers["cf-aig-authorization"] = `Bearer ${aigToken}`;
+      headers["Authorization"] = `Bearer ${aigToken}`;
     }
 
-    const llmResponse = await fetch(completionsUrl, {
+    let upstreamRes = await fetch(gatewayUrl, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${apiKey}`,
-        ...(env.CF_AIG_TOKEN ? { "cf-aig-authorization": `Bearer ${env.CF_AIG_TOKEN}` } : {}),
-      },
+      headers,
       body: JSON.stringify(payload),
     });
 
-    if (!llmResponse.ok) {
-      const errText = await llmResponse.text();
-      throw new Error(`AI Gateway/LLM error (${llmResponse.status}): ${errText}`);
+    if (!upstreamRes.ok && env.GEMINI_API_KEY) {
+      const directGeminiUrl = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+      upstreamRes = await fetch(directGeminiUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${env.GEMINI_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: "gemini-3.5-flash-lite",
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: prompt },
+          ],
+          temperature: 0.15,
+          stream: true,
+        }),
+      });
     }
 
-    const headers = new Headers(llmResponse.headers);
-    headers.set("X-Vachaspati-Sources", JSON.stringify(sourceMetadata));
-    headers.set("Content-Type", "text/event-stream");
+    if (!upstreamRes.ok) {
+      console.error(`AI Gateway error status: ${upstreamRes.status}`);
+      return new Response(
+        JSON.stringify({
+          error: "Vachaspati is currently unable to reach the AI gateway. Please verify your Cloudflare API token or try again shortly.",
+        }),
+        {
+          status: 502,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
+    }
 
-    return new Response(llmResponse.body, {
+    const resHeaders = new Headers(upstreamRes.headers);
+    resHeaders.set("X-Vachaspati-Sources", JSON.stringify(sourceMetadata));
+    resHeaders.set("Content-Type", "text/event-stream");
+
+    return new Response(upstreamRes.body, {
       status: 200,
-      headers,
+      headers: resHeaders,
     });
 
   } catch (err: any) {
-    return new Response(JSON.stringify({ error: err.message || "Internal server error" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+    console.error("Functions chat exception");
+    return new Response(
+      JSON.stringify({
+        error: "An unexpected error occurred while communicating with Vachaspati. Please try again.",
+      }),
+      {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
   }
 };

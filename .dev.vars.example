@@ -1,6 +1,10 @@
 MODEL_ALIAS=custom/my-auto
-CF_ACCOUNT_ID=
-CF_GATEWAY_ID=
+CF_ACCOUNT_ID=cdf1d0e3ed63cc0c00ed83f14f1110be
+CF_GATEWAY_ID=master-gateway
+
+# Store CF_API_TOKEN as an encrypted secret in Cloudflare Dashboard / wrangler secret put:
+# npx wrangler pages secret put CF_API_TOKEN
+CF_API_TOKEN=
 CF_AIG_TOKEN=
 PROVIDER_API_KEY=
 ADMIN_PASSKEY=vachaspati-admin-2026

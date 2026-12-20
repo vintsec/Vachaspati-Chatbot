@@ -22,4 +22,10 @@
   "ai": {
     "binding": "AI"
   }
+  /*
+    NOTE FOR SECRETS:
+    Store CF_API_TOKEN, CF_AIG_TOKEN, and PROVIDER_API_KEY as encrypted secrets via wrangler:
+    npx wrangler pages secret put CF_API_TOKEN
+    npx wrangler pages secret put CF_AIG_TOKEN
+  */
 }

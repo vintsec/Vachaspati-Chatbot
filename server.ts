@@ -39,9 +39,7 @@ async function startServer() {
         const normContent = normalizeSanskritText(source.title + " " + source.description + " " + source.content);
         let matchScore = 0;
         for (const kw of queryKeywords) {
-          if (normContent.includes(kw)) {
-            matchScore += 1;
-          }
+          if (normContent.includes(kw)) matchScore += 1;
         }
         return { source, matchScore };
       });
@@ -128,10 +126,10 @@ RETRIEVED WEB PASSAGES FOR THIS QUERY:
 ${retrievedPassages.join("\n\n---\n\n")}
 `;
 
-      const apiKey = process.env.GEMINI_API_KEY || process.env.PROVIDER_API_KEY || "";
+      const apiKey = process.env.CF_API_TOKEN || process.env.CF_AIG_TOKEN || process.env.GEMINI_API_KEY || process.env.PROVIDER_API_KEY || "";
 
       if (!apiKey) {
-        const fallbackText = `[Vachaspati Notice: GEMINI_API_KEY is not configured in environment. Showing retrieved source summary instead.]\n\n` +
+        const fallbackText = `[Vachaspati Notice: CF_API_TOKEN / GEMINI_API_KEY is not configured in environment. Showing retrieved source summary instead.]\n\n` +
           `Based on Valmiki's Rámáyan (${topSources[0]?.title || "Corpus"}):\n` +
           `"${topSources[0]?.content.slice(0, 450)}..."`;
 
@@ -149,38 +147,74 @@ ${retrievedPassages.join("\n\n---\n\n")}
         res.setHeader("Connection", "keep-alive");
       }
 
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
+      // If using Google SDK or AI Gateway HTTP endpoint
+      const accountId = process.env.CF_ACCOUNT_ID || "cdf1d0e3ed63cc0c00ed83f14f1110be";
+      const gatewayId = process.env.CF_GATEWAY_ID || "master-gateway";
+      const modelAlias = process.env.MODEL_ALIAS || "custom/my-auto";
+
+      const gatewayUrl = `https://gateway.ai.cloudflare.com/v1/${accountId}/${gatewayId}/compat/chat/completions`;
+
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (apiKey && !apiKey.includes("placeholder")) {
+        headers["cf-aig-authorization"] = `Bearer ${apiKey}`;
+        headers["Authorization"] = `Bearer ${apiKey}`;
+      }
+
+      const upstreamRes = await fetch(gatewayUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: modelAlias,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: prompt },
+          ],
+          temperature: 0.15,
+          stream: true,
+        }),
+      });
+
+      if (!upstreamRes.ok) {
+        console.error(`AI Gateway upstream error status: ${upstreamRes.status}`);
+        if (!res.headersSent) {
+          return res.status(502).json({
+            error: "Vachaspati is currently unable to reach the AI gateway. Please verify your Cloudflare API token or try again shortly.",
+          });
+        } else if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ error: "AI gateway error." })}\n\n`);
+          res.end();
+        }
+        return;
+      }
+
+      if (upstreamRes.body) {
+        const reader = upstreamRes.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!res.writableEnded) {
+            res.write(value);
           }
         }
-      });
-
-      const responseStream = await ai.models.generateContentStream({
-        model: "gemini-3.5-flash-lite",
-        contents: prompt,
-        config: {
-          systemInstruction: systemPrompt,
+        if (!res.writableEnded) {
+          res.end();
         }
-      });
-
-      for await (const chunk of responseStream) {
-        if (chunk.text && !res.writableEnded) {
-          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunk.text } }] })}\n\n`);
+      } else {
+        if (!res.writableEnded) {
+          res.end();
         }
-      }
-      if (!res.writableEnded) {
-        res.write("data: [DONE]\n\n");
-        res.end();
       }
 
     } catch (err: any) {
+      console.error("Server chat exception");
       if (!res.headersSent) {
-        res.status(500).json({ error: err.message || "Internal server error" });
+        res.status(500).json({
+          error: "An unexpected error occurred while communicating with Vachaspati. Please try again.",
+        });
       } else if (!res.writableEnded) {
-        res.write(`data: ${JSON.stringify({ error: err.message })}\n\n`);
+        res.write(`data: ${JSON.stringify({ error: "Unexpected error." })}\n\n`);
         res.end();
       }
     }
